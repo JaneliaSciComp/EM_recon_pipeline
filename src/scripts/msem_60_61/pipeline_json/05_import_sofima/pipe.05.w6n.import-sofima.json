@@ -12,7 +12,8 @@
     "REPLACE_FILTERS"
   ],
   "sofima": {
-    "sofimaFieldUri": "gs://janelia-spark-test/warp_flow_precomputed_261101",
+    "sofimaFieldUri": "gs://janelia-spark-test/SOFIMA/warp_flow_precomputed_261127",
+    "stitchFixUri": "gs://janelia-spark-test/SOFIMA/stitch_fix_261130",
     "targetStackSuffix": "_s"
   },
   "filterReplacement": {

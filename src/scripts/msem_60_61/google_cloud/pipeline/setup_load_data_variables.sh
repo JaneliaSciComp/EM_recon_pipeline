@@ -59,7 +59,7 @@ ALIGN_SLAB_GROUP_SUFFIX="20261027"
 # The 05 - 07 stages append it to their slab group names (instead of ALIGN_SLAB_GROUP_SUFFIX),
 # so each round's dumps, batches, and run files are kept separate from the others.
 # sofima/sofima_complete_<round>.csv lists the stacks in the round (see load_data_for_05_sofima_import.sh).
-SOFIMA_ROUND="20261113a"
+SOFIMA_ROUND="20261127a"
 SOFIMA_DIR="${SCRIPT_DIR}/sofima"
 
 OUTPUT_DIR="/Users/trautmane/Desktop/2026-11-msem/00-runs"
