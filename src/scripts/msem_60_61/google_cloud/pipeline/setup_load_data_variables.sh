@@ -62,7 +62,7 @@ ALIGN_SLAB_GROUP_SUFFIX="20261027"
 SOFIMA_ROUND="20261127a"
 SOFIMA_DIR="${SCRIPT_DIR}/sofima"
 
-OUTPUT_DIR="/Users/trautmane/Desktop/2026-11-msem/00-runs"
+OUTPUT_DIR="/Users/trautmane/Desktop/2026-12-msem/00-runs"
 VM_BASE_DUMP_DIR="/mnt/disks/mongodb_dump_fs/dump/google"
 
 # These scripts live in google_cloud/pipeline while the tools the run instructions reference
