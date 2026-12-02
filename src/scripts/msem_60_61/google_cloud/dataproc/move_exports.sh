@@ -4,9 +4,13 @@
 # Moves exported volumes in Google storage out of the way so that new ones can be written to the
 # original names.  The --type parameter selects which volumes are moved:
 #
-#   render: exported pixel volumes are renamed by appending a suffix, e.g.
+#   pixel: exported render pixel volumes are renamed by appending a suffix, e.g.
 #     gs://janelia-spark-test/hess_wafers_60_61_export/render/w61_serial_070_to_079/w61_s070_r00_gc_bc_par_cc_asoi_3d___pixel
 #     -> gs://janelia-spark-test/hess_wafers_60_61_export/render/w61_serial_070_to_079/w61_s070_r00_gc_bc_par_cc_asoi_3d___pixel_20260925
+#
+#   mask: exported render mask volumes are renamed the same way as pixel volumes, e.g.
+#     gs://janelia-spark-test/hess_wafers_60_61_export/render/w61_serial_070_to_079/w61_s070_r00_gc_bc_par_cc_asoi_3d___mask
+#     -> gs://janelia-spark-test/hess_wafers_60_61_export/render/w61_serial_070_to_079/w61_s070_r00_gc_bc_par_cc_asoi_3d___mask_20261122
 #
 #   cost: cost volumes are moved into the old directory of the cost group, e.g.
 #     gs://janelia-spark-test/hess_wafers_60_61_export/cost_v4/w61_serial_070_to_079/w61_s070_r00_gc_bc_par_cc_aso_3d_s3i
@@ -41,9 +45,9 @@
 # overwritten by a later one.  Because of this, a failed move is not resumed by a rerun, see the
 # error messages for how to clean up.
 #
-# Use --suffix to choose the target name instead, e.g. to give the heightfields and heightfields surface
-# volumes of a stack the same suffix.  With --suffix 20261124_082411 the target is always
-# .../old/w61_serial_070_to_079/<stack>_20261124_082411 (or <volume>_20261124_082411 for render, in place
+# Use --target-suffix to choose the target name instead, e.g. to give the heightfields and heightfields surface
+# volumes of a stack the same suffix.  With --target-suffix 20261124_082411 the target is always
+# .../old/w61_serial_070_to_079/<stack>_20261124_082411 (or <volume>_20261124_082411 for pixel and mask, in place
 # of the _20261122 suffix), and the stack fails rather than being moved if that target already
 # exists along with the volume.
 
@@ -52,10 +56,13 @@ WAFER="61"
 
 # keep these in sync with N5_PATH, N5_DATASET, and RENDER_PROJECT in 11_run_n5_export.sh
 RENDER_BASE_URL="${EXPORT_BASE_URL}/render"
+# default for --render-stack-suffix
 RENDER_STACK_SUFFIX="_gc_bc_par_cc_asoi_3d"
 RENDER_DATASET_SUFFIX="___pixel"
+# used instead of RENDER_DATASET_SUFFIX for --type mask
+MASK_DATASET_SUFFIX="___mask"
 # appended to each moved render volume's name
-RENDER_TARGET_SUFFIX="_20261122"
+RENDER_TARGET_SUFFIX="_20261202"
 
 # keep these in sync with hot-knife RawStack (getCostDataset, getHeightfieldsDataset,
 # getHeightfieldsSurfaceDataset, and DEFAULT_IC3D_SUFFIX)
@@ -80,25 +87,32 @@ ARG_REGION=""
 ARG_MIN_SERIAL=""
 ARG_MAX_SERIAL=""
 ARG_DRY_RUN="false"
-ARG_SUFFIX=""
+ARG_TARGET_SUFFIX=""
+ARG_RENDER_STACK_SUFFIX=""
 
 usage() {
   echo "
-USAGE $0 --type <type> --region <region> --min-serial <number> --max-serial <number> [--suffix <suffix>] [--dry-run]
+USAGE $0 --type <type> --region <region> --min-serial <number> --max-serial <number> [--target-suffix <suffix>]
+      [--render-stack-suffix <suffix>] [--dry-run]
 
-  --type        type of volumes to move, render, cost, hf (heightfields),
-                or hf_surface (heightfields surface) (required)
-  --region      region of the stacks to move, r00 or r01 (required)
-  --min-serial  first serial number to move (required)
-  --max-serial  last serial number to move (required)
-  --suffix      always append _<suffix> to the target name, e.g. 20261124_082411
-                (by default a suffix is only added when the target already exists,
-                using today's date, or the date and time if that exists too)
-  --dry-run     print the gcloud copy and remove commands instead of running them
+  --type           type of volumes to move, pixel, mask, cost, hf (heightfields),
+                   or hf_surface (heightfields surface) (required)
+  --region         region of the stacks to move, r00 or r01 (required)
+  --min-serial     first serial number to move (required)
+  --max-serial     last serial number to move (required)
+  --target-suffix  always append _<suffix> to the target name, e.g. 20261124_082411
+                   (by default a suffix is only added when the target already exists,
+                   using today's date, or the date and time if that exists too)
+  --render-stack-suffix
+                   stack name suffix of the pixel and mask volumes to move
+                   (default: ${RENDER_STACK_SUFFIX}, e.g. _gc_bc_par_cc_aso_3d_s3i for the ic3d exports)
+  --dry-run        print the gcloud copy and remove commands instead of running them
 
-For --type render, each w${WAFER}_s<serial>_<region>${RENDER_STACK_SUFFIX}${RENDER_DATASET_SUFFIX} volume is moved to
+For --type pixel, each w${WAFER}_s<serial>_<region>${RENDER_STACK_SUFFIX}${RENDER_DATASET_SUFFIX} volume is moved to
 w${WAFER}_s<serial>_<region>${RENDER_STACK_SUFFIX}${RENDER_DATASET_SUFFIX}${RENDER_TARGET_SUFFIX} in the same project directory under
 ${RENDER_BASE_URL}
+
+For --type mask, the same is done for the ${MASK_DATASET_SUFFIX} volumes instead of the ${RENDER_DATASET_SUFFIX} volumes
 
 For --type cost, hf, or hf_surface, each <project>/w${WAFER}_s<serial>_<region>${IC3D_STACK_SUFFIX} volume under
 ${COST_BASE_URL} (cost),
@@ -107,12 +121,14 @@ ${HF_SURFACE_BASE_URL} (hf_surface)
 is moved to the same <project>/<stack> path under the group's ${OLD_DIR} directory
 
 Examples:
-  $0 --type render --region r00 --min-serial 70 --max-serial 79 --dry-run
-  $0 --type render --region r01 --min-serial 70 --max-serial 179
+  $0 --type pixel --region r00 --min-serial 70 --max-serial 79 --dry-run
+  $0 --type pixel --region r01 --min-serial 70 --max-serial 179
+  $0 --type mask --region r00 --min-serial 70 --max-serial 79 --dry-run
+  $0 --type pixel --region r00 --min-serial 70 --max-serial 79 --render-stack-suffix _gc_bc_par_cc_aso_3d_s3i --dry-run
   $0 --type cost --region r00 --min-serial 70 --max-serial 79 --dry-run
   $0 --type hf --region r00 --min-serial 70 --max-serial 79 --dry-run
   $0 --type hf_surface --region r00 --min-serial 70 --max-serial 79 --dry-run
-  $0 --type hf --region r00 --min-serial 70 --max-serial 70 --suffix 20261124_082411
+  $0 --type hf --region r00 --min-serial 70 --max-serial 70 --target-suffix 20261124_082411
 "
   exit 1
 }
@@ -139,8 +155,12 @@ while [[ $# -gt 0 ]]; do
       ARG_MAX_SERIAL="${2:?'--max-serial requires a value'}"
       shift 2
       ;;
-    --suffix)
-      ARG_SUFFIX="${2:?'--suffix requires a value'}"
+    --target-suffix)
+      ARG_TARGET_SUFFIX="${2:?'--target-suffix requires a value'}"
+      shift 2
+      ;;
+    --render-stack-suffix)
+      ARG_RENDER_STACK_SUFFIX="${2:?'--render-stack-suffix requires a value'}"
       shift 2
       ;;
     --dry-run)
@@ -157,13 +177,28 @@ done
 # ----------------------------------------------------------------------------
 # Validate parameters
 
+if [ -n "${ARG_RENDER_STACK_SUFFIX}" ]; then
+  if [[ ! "${ARG_RENDER_STACK_SUFFIX}" =~ ^_[A-Za-z0-9_]+$ ]]; then
+    echo "ERROR: --render-stack-suffix must start with _ and only have letters, numbers, and _ (not '${ARG_RENDER_STACK_SUFFIX}')"
+    exit 1
+  fi
+  if [ "${ARG_TYPE}" != "pixel" ] && [ "${ARG_TYPE}" != "mask" ]; then
+    echo "ERROR: --render-stack-suffix only applies to --type pixel or mask (not '${ARG_TYPE}')"
+    exit 1
+  fi
+  RENDER_STACK_SUFFIX="${ARG_RENDER_STACK_SUFFIX}"
+fi
+
+# pixel and mask volumes are both render exports, they just have different dataset suffixes
+IS_RENDER_EXPORT="false"
 case "${ARG_TYPE}" in
-  render) STACK_SUFFIX="${RENDER_STACK_SUFFIX}" ;;
+  pixel)  STACK_SUFFIX="${RENDER_STACK_SUFFIX}"; IS_RENDER_EXPORT="true" ;;
+  mask)   STACK_SUFFIX="${RENDER_STACK_SUFFIX}"; IS_RENDER_EXPORT="true"; RENDER_DATASET_SUFFIX="${MASK_DATASET_SUFFIX}" ;;
   cost)   STACK_SUFFIX="${IC3D_STACK_SUFFIX}"; GROUP_BASE_URL="${COST_BASE_URL}" ;;
   hf)     STACK_SUFFIX="${IC3D_STACK_SUFFIX}"; GROUP_BASE_URL="${HF_BASE_URL}" ;;
   hf_surface) STACK_SUFFIX="${IC3D_STACK_SUFFIX}"; GROUP_BASE_URL="${HF_SURFACE_BASE_URL}" ;;
   *)
-    echo "ERROR: --type must be render, cost, hf, or hf_surface (not '${ARG_TYPE}')"
+    echo "ERROR: --type must be pixel, mask, cost, hf, or hf_surface (not '${ARG_TYPE}')"
     exit 1
     ;;
 esac
@@ -195,9 +230,9 @@ if (( MAX_SERIAL > 999 )); then
 fi
 
 # accept the suffix with or without its leading underscore
-ARG_SUFFIX="${ARG_SUFFIX#_}"
-if [ -n "${ARG_SUFFIX}" ] && [[ ! "${ARG_SUFFIX}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
-  echo "ERROR: --suffix must only have letters, numbers, _, ., and - (not '${ARG_SUFFIX}')"
+ARG_TARGET_SUFFIX="${ARG_TARGET_SUFFIX#_}"
+if [ -n "${ARG_TARGET_SUFFIX}" ] && [[ ! "${ARG_TARGET_SUFFIX}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+  echo "ERROR: --target-suffix must only have letters, numbers, _, ., and - (not '${ARG_TARGET_SUFFIX}')"
   exit 1
 fi
 
@@ -260,7 +295,7 @@ FAILED=()
 for STACK in "${STACKS[@]}"; do
 
   PROJECT="$(projectForStack "${STACK}")"
-  if [ "${ARG_TYPE}" = "render" ]; then
+  if [ "${IS_RENDER_EXPORT}" = "true" ]; then
     SOURCE_URL="${RENDER_BASE_URL}/${PROJECT}/${STACK}${RENDER_DATASET_SUFFIX}"
     TARGET_URL="${SOURCE_URL}${RENDER_TARGET_SUFFIX}"
   else
@@ -268,12 +303,12 @@ for STACK in "${STACKS[@]}"; do
     TARGET_URL="${GROUP_BASE_URL}/${OLD_DIR}/${PROJECT}/${STACK}"
   fi
 
-  # an explicit suffix replaces the render target suffix and is added to the other targets
-  if [ -n "${ARG_SUFFIX}" ]; then
-    if [ "${ARG_TYPE}" = "render" ]; then
-      TARGET_URL="${SOURCE_URL}_${ARG_SUFFIX}"
+  # an explicit suffix replaces the pixel and mask target suffix and is added to the other targets
+  if [ -n "${ARG_TARGET_SUFFIX}" ]; then
+    if [ "${IS_RENDER_EXPORT}" = "true" ]; then
+      TARGET_URL="${SOURCE_URL}_${ARG_TARGET_SUFFIX}"
     else
-      TARGET_URL="${TARGET_URL}_${ARG_SUFFIX}"
+      TARGET_URL="${TARGET_URL}_${ARG_TARGET_SUFFIX}"
     fi
   fi
 
@@ -292,8 +327,8 @@ for STACK in "${STACKS[@]}"; do
 
   # never copy into an earlier moved version: fail with an explicit suffix,
   # otherwise move a regenerated volume to a new dated target
-  if [ -n "${ARG_SUFFIX}" ] && volumeExists "${TARGET_URL}"; then
-    printf "  ERROR: %s already exists, source was not moved (choose another --suffix)\n" "${TARGET_URL}"
+  if [ -n "${ARG_TARGET_SUFFIX}" ] && volumeExists "${TARGET_URL}"; then
+    printf "  ERROR: %s already exists, source was not moved (choose another --target-suffix)\n" "${TARGET_URL}"
     FAILED+=("${STACK}")
     continue
   elif volumeExists "${TARGET_URL}"; then
@@ -309,9 +344,9 @@ for STACK in "${STACKS[@]}"; do
       FAILED+=("${STACK}")
       continue
     fi
-    # render targets already have a suffix, so the same --suffix would not give the same name
-    if [ "${ARG_TYPE}" != "render" ]; then
-      printf "  adding suffix %s (use --suffix %s to give the other types the same name)\n" \
+    # pixel and mask targets already have a suffix, so the same --target-suffix would not give the same name
+    if [ "${IS_RENDER_EXPORT}" != "true" ]; then
+      printf "  adding suffix %s (use --target-suffix %s to give the other types the same name)\n" \
              "${ADDED_SUFFIX}" "${ADDED_SUFFIX#_}"
     fi
   fi

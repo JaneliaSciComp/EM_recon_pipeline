@@ -15,7 +15,7 @@
 #
 # With --select, the surface volumes that exist for the stack are listed and you choose which one to
 # show.  The list has the normal one and any moved to the old directory of the surface group by
-# move_exports.sh --type hf_surface, including ones with a date (and time) suffix or a --suffix value, e.g.
+# move_exports.sh --type hf_surface, including ones with a date (and time) suffix or a --target-suffix value, e.g.
 #   heightfields_v4_surface/w61_serial_070_to_079/<stack>
 #   heightfields_v4_surface/old/w61_serial_070_to_079/<stack>
 #   heightfields_v4_surface/old/w61_serial_070_to_079/<stack>_20261124
@@ -131,7 +131,7 @@ COST_LAYER_NAME="cost"
 # and sets CHOSEN_VOLUME to the one chosen (or the only one), e.g. <group>/old/<project>/<stack>_20261124.
 # The normal directory only has <stack> and the old directory can also have <stack>_<suffix>, e.g.
 # <stack>_20261124, <stack>_20261124_100851, or <stack>_20261125_hf4096 (from move_exports.sh, whose
-# --suffix values start with a letter or digit followed by letters, digits, _, ., or -).
+# --target-suffix values start with a letter or digit followed by letters, digits, _, ., or -).
 chooseVolume() {
   local GROUP="${1}"
   local KIND="${2}"
