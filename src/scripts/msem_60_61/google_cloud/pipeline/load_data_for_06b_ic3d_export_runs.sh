@@ -5,7 +5,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 STAGE="06b_ic3d_export"
 SLABS_PER_RUN=10
 
-# Pull --downsample-only and --jobs out of the parameters before sourcing the setup script,
+# Pull --downsample-only, --jobs, and --max-exec out of the parameters before sourcing the setup script,
 # which requires exactly the three <wafer> <first serial> <VM letter> values.
 #
 # --jobs picks which exports to submit, so that the long running ones can be run in their own
@@ -17,8 +17,11 @@ SLABS_PER_RUN=10
 #
 # Both sets read from the same loaded VM, so a slab group only needs to be set up once
 # (see setup_data_for_06b_ic3d_export_runs.sh) even when its long and short jobs run at the same time.
+#
+# --max-exec sets the number of executors for each job (see the export times below).
 ARG_DOWNSAMPLE_ONLY="false"
 ARG_JOBS="all"
+ARG_MAX_EXECUTORS="5"
 SETUP_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "${1}" in
@@ -28,6 +31,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --jobs)
       ARG_JOBS="${2:?'--jobs requires a value (long, short, or all)'}"
+      shift 2
+      ;;
+    --max-exec)
+      ARG_MAX_EXECUTORS="${2:?'--max-exec requires a value (number of executors per job)'}"
       shift 2
       ;;
     *)
@@ -47,13 +54,19 @@ case "${ARG_JOBS}" in
     ;;
 esac
 
+if ! [[ "${ARG_MAX_EXECUTORS}" =~ ^[1-9][0-9]*$ ]]; then
+  printf "\nExiting, --max-exec must be a positive integer (not '%s')\n\n" "${ARG_MAX_EXECUTORS}"
+  exit 1
+fi
+
 # printed by setup_load_data_variables.sh when the <wafer> <first serial> <VM letter> values are wrong
 SCRIPT_NAME=$(basename "$0")
-USAGE_OPTIONS="[--jobs <long | short | all>] [--downsample-only]"
+USAGE_OPTIONS="[--jobs <long | short | all>] [--max-exec <executors>] [--downsample-only]"
 USAGE_DETAILS="  --jobs             which exports to submit (default: all)
                        long   r00 pixel exports (about 6 hours for w61)
                        short  r00 mask, r01 pixel, and r01 mask exports (1 to 2 hours for w61)
                        all    every pixel and mask export
+  --max-exec         number of executors for each job (default: 5)
   --downsample-only  only build the scale pyramids, skipping datasets that already have an s1
 
 Examples:
@@ -64,6 +77,9 @@ Examples:
 
   # run every export for s110 to s119 on VM D
   ${SCRIPT_NAME} 61 110 D
+
+  # run the long r00 pixel exports with 10 executors each
+  ${SCRIPT_NAME} 61 110 D --jobs long --max-exec 10
 
   # downsample only the short exports
   ${SCRIPT_NAME} 61 110 D --jobs short --downsample-only"
@@ -104,7 +120,7 @@ N5_EXPORT_URL="gs://janelia-spark-test/hess_wafers_60_61_export/render/${PROJECT
 #   Mask Jobs:
 #     10 executors for w61_s122_r00 mask  with 89 z layers took 1 hour,  30 minutes
 #     40 executors for w61_s076_r00 mask  with 89 z layers took 0 hours, 42 minutes
-MAX_EXECUTORS=5
+MAX_EXECUTORS="${ARG_MAX_EXECUTORS}"
 
 # Cores each job uses, for comparing a run against the Dataproc CPU quota.
 # Keep SPARK_EXEC_CORES in sync with the ARG_SPARK_EXEC_CORES default in ../11_run_n5_export.sh.
