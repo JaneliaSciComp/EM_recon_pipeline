@@ -2,12 +2,10 @@
 
 set -e
 
-ABSOLUTE_SCRIPT=$(readlink -m "$0")
-SCRIPT_DIR=$(dirname "${ABSOLUTE_SCRIPT}")
-source "${SCRIPT_DIR}/00_config.sh"
-
 RUN_TIME=$(date +"%Y%m%d_%H%M%S")
-LOG_DIR="${SCRIPT_DIR}/logs"
+# write logs under the directory the script is run from, which is usually a run directory
+# containing a symbolic link to this script, rather than under the resolved git script directory
+LOG_DIR="${PWD}/logs/00_review"
 mkdir -p "${LOG_DIR}"
 LOG_FILE="${LOG_DIR}/review_problems_${RUN_TIME}.log"
 
