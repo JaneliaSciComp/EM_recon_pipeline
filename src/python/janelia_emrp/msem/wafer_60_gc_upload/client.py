@@ -113,6 +113,15 @@ def process_slab(
             current_z_range = client.get_z_range(stack_id)
             z_ranges.append(tuple(current_z_range))
 
+    if not z_ranges:
+        location = f"project {client.owner}/{client.project}"
+        if not region_stacks:
+            raise ValueError(f"{slab} has no w{slab.wafer}_s{slab.serial_id:03}_rNN stacks in {location}, "
+                             f"check that the slab has been imported")
+        found_stacks = sorted(stack_id.stack for stack_ids in region_stacks.values() for stack_id in stack_ids)
+        raise ValueError(f"{slab} has no source or target stacks in {location}, "
+                         f"found only {found_stacks} (check --trim-padding)")
+
     # There should be only one z range for all regions
     if len(set(z_ranges)) != 1:
         raise ValueError(f"{slab} has inconsistent z ranges: {z_ranges}")
