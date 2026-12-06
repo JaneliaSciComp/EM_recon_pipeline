@@ -9,6 +9,15 @@ LOG_DIR="${PWD}/logs/00_review"
 mkdir -p "${LOG_DIR}"
 LOG_FILE="${LOG_DIR}/review_report_${RUN_TIME}.log"
 
+# Review flag sets that occur throughout wafers 60 and 61 and need no attention.
+# Every other flag set is reported as "uncommon" with the serial slab and scans that contain it.
+# Each entry is one flag set: a comma separated list of ReviewFlag names (see reviewflag.py),
+# e.g. "COMPRESSED_LINES,DISTORTION_Y_NONLINEAR_MAYBE".
+COMMON_FLAG_SETS=(
+  "NOMINAL"
+  "DISTORTION_Y_NONLINEAR_MAYBE"
+)
+
 usage() {
   echo "
 USAGE:
@@ -16,6 +25,8 @@ USAGE:
 
 Reports the acquisition review flags and resulting ingestion actions for serial slabs.
 By default, the scans already excluded from import by 01_msem_to_render.sh are left out.
+Uncommon flag sets (any not listed in COMMON_FLAG_SETS in this script) are always
+reported with the serial slab and scans that contain them.
 
 SLAB OPTIONS (at least one slab is required unless --report-excluded-scans is specified):
   --serial-slab <id>          serial slab id to report, repeat to report more than one slab
@@ -151,6 +162,9 @@ fi
 if [[ "${REPORT_EXCLUDED_SCANS}" == "y" ]]; then
   ARGS="${ARGS} --report_excluded_scans"
 fi
+for FLAG_SET in "${COMMON_FLAG_SETS[@]}"; do
+  ARGS="${ARGS} --common_flag_set ${FLAG_SET}"
+done
 
 echo """
 On ${HOSTNAME} at ${RUN_TIME}

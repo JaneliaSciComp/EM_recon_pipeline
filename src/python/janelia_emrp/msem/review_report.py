@@ -14,6 +14,7 @@ import traceback
 from pathlib import Path
 from typing import List
 
+import numpy as np
 import xarray
 
 from janelia_emrp.msem.ingestion_ibeammsem.assembly import get_effective_scans
@@ -26,6 +27,7 @@ from janelia_emrp.msem.ingestion_ibeammsem.review.reviewaction import ReviewActi
 from janelia_emrp.msem.ingestion_ibeammsem.review.reviewflag import ReviewFlag
 from janelia_emrp.msem.ingestion_ibeammsem.review.reviewstrategy import REVIEW_STRATEGY
 from janelia_emrp.msem.ingestion_ibeammsem.roi import get_mfovs
+from janelia_emrp.msem.ingestion_ibeammsem.xdim import XDim
 from janelia_emrp.msem.ingestion_ibeammsem.xvar import XVar
 from janelia_emrp.root_logger import init_logger
 
@@ -40,6 +42,9 @@ WAFER_XLOG_PATH_PATTERN = \
 
 # number of slabs to process between progress messages
 SLAB_PROGRESS_INTERVAL = 5
+
+# flag sets found in a slab mapped to the scans that contain them
+FlagSetScans = dict[frozenset[ReviewFlag], List[int]]
 
 
 def build_wafer_xlog_path(wafer_id: str) -> Path:
@@ -79,6 +84,33 @@ def format_mfov_count(mfovs: List[int],
     return f"{count_phrase} {format_mfov_list(mfovs)}"
 
 
+def parse_flag_set(flag_names: str) -> frozenset[ReviewFlag]:
+    """Returns the flag set for a comma separated list of ReviewFlag names, e.g. 'NOMINAL'
+    or 'COMPRESSED_LINES,DISTORTION_Y_NONLINEAR_MAYBE'.
+
+    Raises ValueError for names that ReviewFlag does not define.
+    """
+    names = [name.strip() for name in flag_names.split(",") if len(name.strip()) > 0]
+    undefined_names = [name for name in names if name not in ReviewFlag.__members__]
+    if len(names) == 0 or len(undefined_names) > 0:
+        raise ValueError(f"'{flag_names}' has undefined review flag names {undefined_names}, "
+                         f"valid names are {list(ReviewFlag.__members__)}")
+    return frozenset(ReviewFlag[name] for name in names)
+
+
+def get_scans_with_flag_set(review_slab: xarray.DataArray,
+                            flag_set: frozenset[ReviewFlag]) -> tuple[List[int], int]:
+    """Returns the scans of a single slab review array that contain a flag set
+    and the number of mfovs (across those scans) that have exactly that flag set.
+    """
+    review_slab = review_slab.transpose(XDim.SCAN, XDim.MFOV, XDim.REVIEW_FLAG)
+    flag_pattern = np.isin(review_slab[XDim.REVIEW_FLAG].values,
+                           [flag.value for flag in flag_set])
+    matches = (review_slab.values.astype(bool) == flag_pattern).all(axis=2)
+    scans = review_slab[XDim.SCAN].values[matches.any(axis=1)]
+    return [int(scan) for scan in scans], int(matches.sum())
+
+
 def report_slab(xlog: xarray.Dataset,
                 review: xarray.DataArray,
                 review_actions: xarray.DataArray | None,
@@ -86,7 +118,8 @@ def report_slab(xlog: xarray.Dataset,
                 review_strategy: int,
                 show_all_scans: bool,
                 exclude_scan_list: List[int],
-                problems_only: bool) -> List[int]:
+                problems_only: bool,
+                common_flag_sets: set[frozenset[ReviewFlag]] | None) -> tuple[List[int], FlagSetScans]:
     """Prints the review flags and resulting actions for one slab.
 
     The scan and mfov dimensions of the xlog are over-dimensioned, so this
@@ -95,10 +128,16 @@ def report_slab(xlog: xarray.Dataset,
 
     Scans in exclude_scan_list are left out of the report entirely.
 
-    In problems_only mode, the flag sets and the nominal scans are not printed,
-    leaving just the scans that have at least one non-USE action.
+    When common_flag_sets is specified, flag sets that are not in it are "uncommon" and
+    are always printed with the scans that contain them.  In problems_only mode, the
+    common flag sets and the nominal scans are not printed, leaving just the uncommon
+    flag sets and the scans that have at least one non-USE action.
 
-    Returns the scans that have at least one non-USE action.
+    When common_flag_sets is None, every flag set is printed (without scans) except in
+    problems_only mode, and no flag set is uncommon.
+
+    Returns the scans that have at least one non-USE action
+    and the uncommon flag sets mapped to the scans that contain them.
     """
     func_name = "report_slab"
 
@@ -110,7 +149,7 @@ def report_slab(xlog: xarray.Dataset,
     if len(scans) == 0 or len(mfovs) == 0:
         logger.warning(f"{func_name}: magc slab {magc_slab} has {len(scans)} effective scans "
                        f"to report and {len(mfovs)} mfovs, skipping")
-        return []
+        return [], {}
 
     review = review.sel(scan=scans, slab=magc_slab, mfov=mfovs)
 
@@ -123,19 +162,33 @@ def report_slab(xlog: xarray.Dataset,
                     f"(first {scans[0]}, last {scans[-1]}, {excluded_count} excluded) "
                     f"and {len(mfovs)} mfovs")
 
-        try:
-            for flag_set in sorted(get_unique_flag_sets(review),
-                                   key=lambda s: sorted(flag.value for flag in s)):
-                logger.info(f"{func_name}: magc slab {magc_slab} contains flag set {format_flag_set(flag_set)}")
-        except ValueError as e:
-            # the xlog contains a review flag value that ReviewFlag does not define
-            logger.warning(f"{func_name}: cannot list the flag sets of magc slab {magc_slab} "
-                           f"because the xlog has an undefined review flag ({e})")
+    uncommon_flag_set_scans: FlagSetScans = {}
+    try:
+        flag_sets = sorted(get_unique_flag_sets(review),
+                           key=lambda s: sorted(flag.value for flag in s))
+    except ValueError as e:
+        # the xlog contains a review flag value that ReviewFlag does not define
+        logger.warning(f"{func_name}: cannot list the flag sets of {slab_context} "
+                       f"because the xlog has an undefined review flag ({e})")
+        flag_sets = []
+
+    for flag_set in flag_sets:
+        if common_flag_sets is None:
+            if not problems_only:
+                logger.info(f"{func_name}: {slab_context} contains flag set {format_flag_set(flag_set)}")
+        elif flag_set in common_flag_sets:
+            if not problems_only:
+                logger.info(f"{func_name}: {slab_context} contains common flag set {format_flag_set(flag_set)}")
+        else:
+            flag_set_scans, mfov_count = get_scans_with_flag_set(review_slab=review, flag_set=flag_set)
+            uncommon_flag_set_scans[flag_set] = flag_set_scans
+            logger.info(f"{func_name}: {slab_context} contains uncommon flag set {format_flag_set(flag_set)} "
+                        f"in {mfov_count} mfov{'s' if mfov_count > 1 else ''} of scans {flag_set_scans}")
 
     if review_actions is None:
-        logger.warning(f"{func_name}: skipping the action summary of magc slab {magc_slab} "
+        logger.warning(f"{func_name}: skipping the action summary of {slab_context} "
                        f"since review actions could not be derived")
-        return []
+        return [], uncommon_flag_set_scans
 
     review_actions_slab = review_actions.sel(scan=scans, slab=magc_slab, mfov=mfovs)
 
@@ -173,7 +226,7 @@ def report_slab(xlog: xarray.Dataset,
         logger.info(f"{func_name}: magc slab {magc_slab} has {nominal_scan_count} scans with all mfovs USE "
                     f"(not listed above, use --show_all_scans to see them)")
 
-    return problem_scans
+    return problem_scans, uncommon_flag_set_scans
 
 
 def resolve_magc_slabs(xlog: xarray.Dataset,
@@ -205,9 +258,15 @@ def report_review(wafer_xlog_path: Path,
                   show_all_scans: bool,
                   report_excluded_scans: bool,
                   exclude_scan_list: List[int] | None,
-                  problems_only: bool):
+                  problems_only: bool,
+                  common_flag_sets: set[frozenset[ReviewFlag]] | None):
 
     func_name = "report_review"
+
+    if common_flag_sets is not None:
+        logger.info(f"{func_name}: common flag sets are "
+                    f"{', '.join(sorted(format_flag_set(flag_set) for flag_set in common_flag_sets))}, "
+                    f"all other flag sets are reported as uncommon")
 
     if len(magc_slab_list) == 0 and len(serial_slab_list) == 0 and not report_excluded_scans:
         raise RuntimeError("nothing to report, specify --magc_slab, --serial_slab, "
@@ -262,6 +321,7 @@ def report_review(wafer_xlog_path: Path,
                                          get_serial_ids(xlog=xlog, magc_ids=slabs_to_report)))
 
     problem_scans_for_slab: dict[int, List[int]] = {}
+    uncommon_flag_set_scans_for_slab: dict[int, FlagSetScans] = {}
     for slab_index, magc_slab in enumerate(slabs_to_report):
 
         if slab_index % SLAB_PROGRESS_INTERVAL == 0:
@@ -276,19 +336,39 @@ def report_review(wafer_xlog_path: Path,
                 logger.info(f"{func_name}: reading review data for magc slabs {batch} "
                             f"({slab_index + len(batch)} of {len(slabs_to_report)} slabs)")
 
-        problem_scans = report_slab(xlog=xlog,
-                                    review=review,
-                                    review_actions=review_actions,
-                                    magc_slab=magc_slab,
-                                    review_strategy=review_strategy,
-                                    show_all_scans=show_all_scans,
-                                    exclude_scan_list=exclude_scan_list,
-                                    problems_only=problems_only)
+        problem_scans, uncommon_flag_set_scans = report_slab(
+            xlog=xlog,
+            review=review,
+            review_actions=review_actions,
+            magc_slab=magc_slab,
+            review_strategy=review_strategy,
+            show_all_scans=show_all_scans,
+            exclude_scan_list=exclude_scan_list,
+            problems_only=problems_only,
+            common_flag_sets=common_flag_sets)
         if len(problem_scans) > 0:
             problem_scans_for_slab[magc_slab] = problem_scans
+        if len(uncommon_flag_set_scans) > 0:
+            uncommon_flag_set_scans_for_slab[magc_slab] = uncommon_flag_set_scans
 
     if len(slabs_to_report) > 0:
-        if len(problem_scans_for_slab) == 0:
+        # uncommon flag sets are only reported when the common flag sets are specified
+        if common_flag_sets is not None:
+            if len(uncommon_flag_set_scans_for_slab) == 0:
+                logger.info(f"{func_name}: found no uncommon flag sets in the {len(slabs_to_report)} reported slabs")
+            else:
+                logger.info(f"{func_name}: found uncommon flag sets in {len(uncommon_flag_set_scans_for_slab)} "
+                            f"of the {len(slabs_to_report)} reported slabs")
+                for magc_slab, uncommon_flag_set_scans in uncommon_flag_set_scans_for_slab.items():
+                    serial_slab = serial_slab_for_magc_slab[magc_slab]
+                    for flag_set, flag_set_scans in uncommon_flag_set_scans.items():
+                        logger.info(f"{func_name}:   magc slab {magc_slab} (serial slab {serial_slab}) "
+                                    f"{format_flag_set(flag_set)} in scans {flag_set_scans}")
+
+        if review_actions is None:
+            logger.warning(f"{func_name}: review actions could not be derived (see warnings above), "
+                           f"so the scans with non-USE actions are unknown")
+        elif len(problem_scans_for_slab) == 0:
             logger.info(f"{func_name}: found no scans with non-USE actions in the "
                         f"{len(slabs_to_report)} reported slabs")
         else:
@@ -377,7 +457,23 @@ def main(arg_list: List[str]):
         default=False,
         action="store_true"
     )
+    parser.add_argument(
+        "--common_flag_set",
+        help="Comma separated ReviewFlag names of a flag set that needs no attention "
+             "(e.g. DISTORTION_Y_NONLINEAR_MAYBE or COMPRESSED_LINES,DISTORTION_Y_NONLINEAR_MAYBE).  "
+             "Repeat for more than one flag set.  All other flag sets are reported as uncommon "
+             "with the scans that contain them.  When omitted, no flag sets are reported as uncommon.",
+        action="append",
+        default=None
+    )
     args = parser.parse_args(args=arg_list)
+
+    common_flag_sets = None
+    if args.common_flag_set is not None:
+        try:
+            common_flag_sets = {parse_flag_set(flag_names) for flag_names in args.common_flag_set}
+        except ValueError as e:
+            parser.error(f"invalid --common_flag_set: {e}")
 
     if args.path_xlog is not None:
         wafer_xlog_path = Path(args.path_xlog)
@@ -402,7 +498,8 @@ def main(arg_list: List[str]):
                   show_all_scans=args.show_all_scans,
                   report_excluded_scans=args.report_excluded_scans,
                   exclude_scan_list=args.exclude_scan,
-                  problems_only=args.problems_only)
+                  problems_only=args.problems_only,
+                  common_flag_sets=common_flag_sets)
 
 
 if __name__ == '__main__':
