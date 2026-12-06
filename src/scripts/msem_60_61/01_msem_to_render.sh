@@ -2,12 +2,10 @@
 
 set -e
 
-ABSOLUTE_SCRIPT=$(readlink -m "$0")
-SCRIPT_DIR=$(dirname "${ABSOLUTE_SCRIPT}")
-source "${SCRIPT_DIR}/00_config.sh"
+source "${PWD}/00_config.sh"
 
 RUN_TIME=$(date +"%Y%m%d_%H%M%S")
-LOG_DIR="${SCRIPT_DIR}/logs"
+LOG_DIR="${PWD}/logs/01_import"
 mkdir -p "${LOG_DIR}"
 LOG_FILE="${LOG_DIR}/import_${RUN_TIME}.log"
 
@@ -22,7 +20,7 @@ shift
 SERIAL_SLABS="$*"
 
 WAFER_XLOG_DIR="/groups/hess/hesslab/ibeammsem/system_02/wafers/wafer_${WAFER_ID}/xlog/xlog_wafer_${WAFER_ID}.zarr"
-SLAB_INFO="${SCRIPT_DIR}/slab_info.w${WAFER_ID}.txt"
+SLAB_INFO="${PWD}/slab_info.w${WAFER_ID}.txt"
 
 if [ "${WAFER_ID}" == "60" ]; then
   WAFER_EXCLUDED_SCAN_ARG="--exclude_scan 0 1 2 3 7 19"
