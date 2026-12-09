@@ -99,6 +99,66 @@ fi
 
 unset RENDERED_N5_DATASETS RENDERED_N5_NG_LINKS
 
+# Neuroglancer shader for a "watermark" layer that tiles the screen with red "UNALIGNED PREVIEW"
+# text, added to imaging_preview links so that screenshots of them are not mistaken for aligned data.
+# The text is drawn in screen space (gl_FragCoord), so it stays the same size at any zoom level.
+WATERMARK_SHADER=$(cat <<'EOF'
+const float OPACITY = 0.7;  // 0 = invisible, 1 = solid red
+const float SCALE = 4.0;     // screen pixels per glyph pixel
+const int N_CHARS = 23;      // length of MSG (also the horizontal tiling period)
+
+// 3x5 glyphs, row-major, top-left = bit 14.
+// "UNALIGNED PREVIEW" + 2 spaces + dash + 2 spaces
+const int DASH = 0x01C0;
+const int MSG[23] = int[23](
+  0x5B6F, // U
+  0x5FFD, // N
+  0x2BED, // A
+  0x4927, // L
+  0x7497, // I
+  0x396B, // G
+  0x5FFD, // N
+  0x79A7, // E
+  0x6B6E, // D
+  0x0000, // (space)
+  0x6BA4, // P
+  0x6BAD, // R
+  0x79A7, // E
+  0x5B6A, // V
+  0x7497, // I
+  0x79A7, // E
+  0x5BFD, // W
+  0x0000, // (space)
+  0x0000, // (space)
+  DASH,   // -  (two cells wide: together an 8 px long dash)
+  DASH,
+  0x0000, // (space)
+  0x0000  // (space)
+);
+
+float textMask(vec2 p) {
+  const float c = 0.8660254, s = 0.5;           // rotate 30 degrees
+  vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / SCALE;
+  const vec2 period = vec2(float(N_CHARS) * 4.0, 24.0);  // in glyph pixels
+  float rowIdx = floor(q.y / period.y);
+  q.x += mod(rowIdx, 2.0) * 0.5 * period.x;     // stagger alternate rows
+  vec2 cell = floor(mod(q, period));
+  int gx = int(cell.x), gy = int(cell.y);
+  if (gy > 4) return 0.0;
+  int gi = gx / 4, col = gx - 4 * gi;
+  int g = MSG[gi];
+  if (col > 2 && g != DASH) return 0.0;         // letter spacing (dash fills it)
+  int bit = 14 - ((4 - gy) * 3 + min(col, 2));  // y is up in gl_FragCoord
+  return float((g >> bit) & 1);
+}
+
+void main() {
+  float a = textMask(gl_FragCoord.xy) * OPACITY;
+  emitRGBA(vec4(1.0, 0.0, 0.0, a));   // straight alpha: colour and alpha separate
+}
+EOF
+)
+
 for RENDERED_N5_PATH in "${DIRS[@]}"; do
 
   # trim trailing slash
@@ -130,6 +190,34 @@ for RENDERED_N5_PATH in "${DIRS[@]}"; do
   NG_SOURCE_NAME="${RENDER_PROJECT}%20${EXPORT_NAME}"
   NG_SOURCE_PATH=$(echo "/n5_sources/${RENDER_OWNER}/data/${VOLUME_NAME}/${VOLUME_NAME}.n5${RENDERED_DATA_SET}" | sed 's@/@%2F@g')
 
+  # imaging_preview links get an extra watermark layer (see WATERMARK_SHADER) on top of the data.
+  # The layer reads the same dataset with the same transform, but the shader ignores the data and
+  # only draws the text.  jq builds the layer so that the shader is JSON escaped and then URL encoded.
+  unset NG_WATERMARK_LAYER
+  if [[ "${EXPORT_NAME}" == "imaging_preview" ]]; then
+    WATERMARK_SOURCE_URL="http://renderer.int.janelia.org:8080/n5_sources/${RENDER_OWNER}/data/${VOLUME_NAME}/${VOLUME_NAME}.n5/|n5:${RENDERED_DATA_SET#/}/"
+    NG_WATERMARK_LAYER=$(${JQ} -nr \
+      --arg url "${WATERMARK_SOURCE_URL}" \
+      --arg shader "${WATERMARK_SHADER}" \
+      --argjson ox "${OFFSET_X}" --argjson oy "${OFFSET_Y}" --argjson oz "${OFFSET_Z}" \
+      --argjson rx "${RES_X}" --argjson ry "${RES_Y}" --argjson rz "${RES_Z}" \
+      '{
+         type: "image",
+         source: {
+           url: $url,
+           transform: {
+             matrix: [[1, 0, 0, $ox], [0, 1, 0, $oy], [0, 0, 1, $oz]],
+             outputDimensions: { x: [$rx, "m"], y: [$ry, "m"], z: [$rz, "m"] }
+           }
+         },
+         tab: "rendering",
+         shader: $shader,
+         name: "watermark"
+       } | tojson | @uri')
+    # comma separating the data layer from the watermark layer
+    NG_WATERMARK_LAYER="%2C${NG_WATERMARK_LAYER}"
+  fi
+
   # note: "crossSectionScale":8 can't be passed in (for zoomed out view) because it breaks parser for some reason
   NG_QUERY_STRING="%7B%22layers%22%3A%5B%7B%22type%22%3A%22image%22%2C%22source%22%3A%7B"
   NG_QUERY_STRING="${NG_QUERY_STRING}%22url%22%3A%22n5%3A%2F%2Fhttp%3A%2F%2Frenderer.int.janelia.org%3A8080${NG_SOURCE_PATH}%22%2C"
@@ -141,7 +229,7 @@ for RENDERED_N5_PATH in "${DIRS[@]}"; do
   NG_QUERY_STRING="${NG_QUERY_STRING}%22x%22%3A%5B${RES_X}%2C%22m%22%5D%2C"
   NG_QUERY_STRING="${NG_QUERY_STRING}%22y%22%3A%5B${RES_Y}%2C%22m%22%5D%2C"
   NG_QUERY_STRING="${NG_QUERY_STRING}%22z%22%3A%5B${RES_Z}%2C%22m%22%5D%7D%7D%7D%2C"
-  NG_QUERY_STRING="${NG_QUERY_STRING}%22tab%22%3A%22source%22%2C%22name%22%3A%22${NG_SOURCE_NAME}%22%7D%5D%2C"
+  NG_QUERY_STRING="${NG_QUERY_STRING}%22tab%22%3A%22source%22%2C%22name%22%3A%22${NG_SOURCE_NAME}%22%7D${NG_WATERMARK_LAYER}%5D%2C"
   NG_QUERY_STRING="${NG_QUERY_STRING}%22selectedLayer%22%3A%7B"
   NG_QUERY_STRING="${NG_QUERY_STRING}%22layer%22%3A%22${NG_SOURCE_NAME}%22%7D%2C%22layout%22%3A%224panel%22%7D"
 
