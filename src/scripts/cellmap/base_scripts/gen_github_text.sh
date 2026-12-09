@@ -99,6 +99,12 @@ fi
 
 unset RENDERED_N5_DATASETS RENDERED_N5_NG_LINKS
 
+# approximate size in screen pixels of one 4panel view panel (with the layer side panel open),
+# used to zoom the neuroglancer links out far enough to show a volume's entire xy plane
+# (e.g. a 19121 x 15285 pixel jrc_mus_gut-1 imaging_preview fits with a crossSectionScale of 32)
+NG_PANEL_WIDTH_PX=600
+NG_PANEL_HEIGHT_PX=480
+
 # Neuroglancer shader for a "watermark" layer that tiles the screen with red "UNALIGNED PREVIEW"
 # text, added to imaging_preview links so that screenshots of them are not mistaken for aligned data.
 # The text is drawn in screen space (gl_FragCoord), so it stays the same size at any zoom level.
@@ -218,8 +224,45 @@ for RENDERED_N5_PATH in "${DIRS[@]}"; do
     NG_WATERMARK_LAYER="%2C${NG_WATERMARK_LAYER}"
   fi
 
-  # note: "crossSectionScale":8 can't be passed in (for zoomed out view) because it breaks parser for some reason
-  NG_QUERY_STRING="%7B%22layers%22%3A%5B%7B%22type%22%3A%22image%22%2C%22source%22%3A%7B"
+  # Zoom out so that the entire xy plane of the volume fits in a 4panel view panel.
+  # crossSectionScale is the number of canonical voxels (the smallest global dimension,
+  # here the pixel resolution) per screen pixel, so it is the larger of the volume's
+  # width and height divided by the panel size in screen pixels (rounded up).
+  # neuroglancer only accepts crossSectionScale when the global "dimensions" are also
+  # given (without them the link fails to parse), so both are added together.
+  # The position is the center of the volume (offset + half its size in each dimension).
+  # If the s0 dataset size is not available, the link is left at the default full resolution zoom.
+  unset NG_ZOOM_STATE
+  S0_JSON="${RENDERED_N5_PATH}/s0/attributes.json"
+  if [[ -f ${S0_JSON} ]]; then
+    VOLUME_WIDTH=$(${JQ} '.dimensions[0]' "${S0_JSON}")
+    VOLUME_HEIGHT=$(${JQ} '.dimensions[1]' "${S0_JSON}")
+    VOLUME_DEPTH=$(${JQ} '.dimensions[2]' "${S0_JSON}")
+    CENTER=$(awk -v ox="${OFFSET_X}" -v oy="${OFFSET_Y}" -v oz="${OFFSET_Z}" \
+                 -v w="${VOLUME_WIDTH}" -v h="${VOLUME_HEIGHT}" -v d="${VOLUME_DEPTH}" \
+                 'BEGIN { printf "%s%%2C%s%%2C%s", ox + w / 2, oy + h / 2, oz + d / 2 }')
+    CROSS_SECTION_SCALE=$(awk -v w="${VOLUME_WIDTH}" -v h="${VOLUME_HEIGHT}" \
+                              -v rx="${PIXEL_RES_X}" -v ry="${PIXEL_RES_Y}" -v rz="${PIXEL_RES_Z}" \
+                              -v pw="${NG_PANEL_WIDTH_PX}" -v ph="${NG_PANEL_HEIGHT_PX}" '
+      BEGIN {
+        canonical = rx; if (ry < canonical) canonical = ry; if (rz < canonical) canonical = rz
+        scale_w = (w * rx / canonical) / pw
+        scale_h = (h * ry / canonical) / ph
+        scale = (scale_w > scale_h) ? scale_w : scale_h
+        rounded = int(scale); if (rounded < scale) rounded++
+        print (rounded < 1) ? 1 : rounded
+      }')
+    NG_ZOOM_STATE="%22dimensions%22%3A%7B"
+    NG_ZOOM_STATE="${NG_ZOOM_STATE}%22x%22%3A%5B${RES_X}%2C%22m%22%5D%2C"
+    NG_ZOOM_STATE="${NG_ZOOM_STATE}%22y%22%3A%5B${RES_Y}%2C%22m%22%5D%2C"
+    NG_ZOOM_STATE="${NG_ZOOM_STATE}%22z%22%3A%5B${RES_Z}%2C%22m%22%5D%7D%2C"
+    NG_ZOOM_STATE="${NG_ZOOM_STATE}%22position%22%3A%5B${CENTER}%5D%2C"
+    NG_ZOOM_STATE="${NG_ZOOM_STATE}%22crossSectionScale%22%3A${CROSS_SECTION_SCALE}%2C"
+  else
+    echo "WARNING: ${S0_JSON} not found, so the ${EXPORT_NAME} neuroglancer link is not zoomed out" >&2
+  fi
+
+  NG_QUERY_STRING="%7B${NG_ZOOM_STATE}%22layers%22%3A%5B%7B%22type%22%3A%22image%22%2C%22source%22%3A%7B"
   NG_QUERY_STRING="${NG_QUERY_STRING}%22url%22%3A%22n5%3A%2F%2Fhttp%3A%2F%2Frenderer.int.janelia.org%3A8080${NG_SOURCE_PATH}%22%2C"
   NG_QUERY_STRING="${NG_QUERY_STRING}%22transform%22%3A%7B%22matrix%22%3A%5B"
   NG_QUERY_STRING="${NG_QUERY_STRING}%5B1%2C0%2C0%2C${OFFSET_X}%5D%2C"
