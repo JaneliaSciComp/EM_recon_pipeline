@@ -2,6 +2,41 @@
 
 set -e
 
+# ----------------------------------------------
+# Parse named parameters
+
+# imaging_preview exports always get the "UNALIGNED PREVIEW" watermark layer,
+# --water-mark adds it to other exports as well
+WATERMARK_EXPORT_NAMES=("imaging_preview")
+
+usage() {
+  echo "
+USAGE: $(basename "${0}") [--water-mark <export name>] ...
+
+  --water-mark  name of an n5 export (the last part of its dataset path, e.g. v3_acquire_align___20261119_180646)
+                whose neuroglancer link should also include the \"UNALIGNED PREVIEW\" watermark layer,
+                repeat to watermark more than one export (imaging_preview exports are always watermarked)
+  -h, --help    show this message
+"
+  exit 1
+}
+
+while [[ $# -gt 0 ]]; do
+  case "${1}" in
+    --water-mark)
+      WATERMARK_EXPORT_NAMES+=("${2:?'--water-mark requires an export name'}")
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      ;;
+    *)
+      printf "\nERROR: unrecognized parameter '%s'\n" "${1}"
+      usage
+      ;;
+  esac
+done
+
 ABSOLUTE_SCRIPT=$(readlink -m "${0}")
 SCRIPT_DIR=$(dirname "${ABSOLUTE_SCRIPT}")
 source "${SCRIPT_DIR}/00_config.sh" "${TAB}"
@@ -106,7 +141,8 @@ NG_PANEL_WIDTH_PX=600
 NG_PANEL_HEIGHT_PX=480
 
 # Neuroglancer shader for a "watermark" layer that tiles the screen with red "UNALIGNED PREVIEW"
-# text, added to imaging_preview links so that screenshots of them are not mistaken for aligned data.
+# text, added to imaging_preview (and --water-mark) links so that screenshots of them are not
+# mistaken for aligned data.
 # The text is drawn in screen space (gl_FragCoord), so it stays the same size at any zoom level.
 WATERMARK_SHADER=$(cat <<'EOF'
 const float OPACITY = 0.7;  // 0 = invisible, 1 = solid red
@@ -165,6 +201,8 @@ void main() {
 EOF
 )
 
+WATERMARKED_EXPORT_NAMES=()
+
 for RENDERED_N5_PATH in "${DIRS[@]}"; do
 
   # trim trailing slash
@@ -196,11 +234,19 @@ for RENDERED_N5_PATH in "${DIRS[@]}"; do
   NG_SOURCE_NAME="${RENDER_PROJECT}%20${EXPORT_NAME}"
   NG_SOURCE_PATH=$(echo "/n5_sources/${RENDER_OWNER}/data/${VOLUME_NAME}/${VOLUME_NAME}.n5${RENDERED_DATA_SET}" | sed 's@/@%2F@g')
 
-  # imaging_preview links get an extra watermark layer (see WATERMARK_SHADER) on top of the data.
-  # The layer reads the same dataset with the same transform, but the shader ignores the data and
-  # only draws the text.  jq builds the layer so that the shader is JSON escaped and then URL encoded.
+  # imaging_preview and --water-mark export links get an extra watermark layer (see WATERMARK_SHADER)
+  # on top of the data.  The layer reads the same dataset with the same transform, but the shader
+  # ignores the data and only draws the text.  jq builds the layer so that the shader is JSON escaped
+  # and then URL encoded.
   unset NG_WATERMARK_LAYER
-  if [[ "${EXPORT_NAME}" == "imaging_preview" ]]; then
+  ADD_WATERMARK="n"
+  for WATERMARK_EXPORT_NAME in "${WATERMARK_EXPORT_NAMES[@]}"; do
+    if [[ "${EXPORT_NAME}" == "${WATERMARK_EXPORT_NAME}" ]]; then
+      ADD_WATERMARK="y"
+      WATERMARKED_EXPORT_NAMES+=("${EXPORT_NAME}")
+    fi
+  done
+  if [[ "${ADD_WATERMARK}" == "y" ]]; then
     WATERMARK_SOURCE_URL="http://renderer.int.janelia.org:8080/n5_sources/${RENDER_OWNER}/data/${VOLUME_NAME}/${VOLUME_NAME}.n5/|n5:${RENDERED_DATA_SET#/}/"
     NG_WATERMARK_LAYER=$(${JQ} -nr \
       --arg url "${WATERMARK_SOURCE_URL}" \
@@ -287,6 +333,14 @@ for RENDERED_N5_PATH in "${DIRS[@]}"; do
     RENDERED_N5_NG_LINKS=$(printf "%s\n  * %s" "${RENDERED_N5_NG_LINKS}" "${NG_LINK}")
   fi
 
+done
+
+# warn about --water-mark names that did not match an export (e.g. a typo),
+# skipping the default imaging_preview name since many volumes do not have one
+for WATERMARK_EXPORT_NAME in "${WATERMARK_EXPORT_NAMES[@]:1}"; do
+  if [[ ! " ${WATERMARKED_EXPORT_NAMES[*]} " == *" ${WATERMARK_EXPORT_NAME} "* ]]; then
+    echo "WARNING: --water-mark ${WATERMARK_EXPORT_NAME} does not match any export in ${N5_PATH}" >&2
+  fi
 done
 
 VIEW_URL="http://em-services-1.int.janelia.org:8080/render-ws/view"
