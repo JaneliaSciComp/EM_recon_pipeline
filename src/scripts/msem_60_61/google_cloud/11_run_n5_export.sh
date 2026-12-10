@@ -16,18 +16,22 @@ ARG_STACK_RESOLUTION="8,8,8"
 ARG_SKIP_TIMESTAMP="false"
 ARG_DISABLE_DYNAMIC="false"
 ARG_DOWNSAMPLE_ONLY="false"
+ARG_TRANSLATE=""
 
 usage() {
   echo "
 USAGE $0 --render-ws-ip <ip> --stack <stack> [options]
+      $0 --stack <stack> --downsample-only [options]
 
-  --render-ws-ip     internal ip of the render web service VM (required, e.g. 10.150.0.2)
+  --render-ws-ip     internal ip of the render web service VM (e.g. 10.150.0.2),
+                     required unless --downsample-only is specified
   --stack            render stack (required, e.g. w61_s070_r00_gc_bc_par_cc_asoi_3d)
   --project          render project (default: derived from the stack name,
                      e.g. w61_s070_r00_... is in w61_serial_070_to_079)
   --max-executors    2 to 500 (default: ${ARG_MAX_EXECUTORS})
   --spark-exec-cores cores per spark executor, 4, 8, or 16 (default: ${ARG_SPARK_EXEC_CORES})
-  --dataset-suffix   pixel or mask (default: ${ARG_DATASET_SUFFIX})
+  --dataset-suffix   pixel or mask (default: ${ARG_DATASET_SUFFIX}), or with --downsample-only
+                     the suffix of any existing export (e.g. norm-layer-v2-mb_clahe)
   --tier             premium or standard compute tier (default: ${ARG_TIER}),
                      premium allows up to 24576mb per core instead of 7424mb
   --stack-resolution full scale x,y,z pixel resolution (default: ${ARG_STACK_RESOLUTION}),
@@ -37,6 +41,9 @@ USAGE $0 --render-ws-ip <ip> --stack <stack> [options]
                      for the whole run instead of releasing the idle ones
   --downsample-only  skip the full scale export and only build the scale pyramid for an
                      existing s0 dataset (requires s0 to exist and s1 to not exist)
+  --translate        full scale x,y,z translation pixels for --downsample-only (e.g. -10631,-8197,1),
+                     only needed for exports not written by N5Client (otherwise the translation
+                     comes from the export's renderExport attribute, or defaults to 0,0,0)
 
 Examples:
 
@@ -45,7 +52,11 @@ Examples:
   $0 --render-ws-ip 10.150.0.2 --stack w61_s070_r00_gc_bc_par_cc_asoi_3d \\
      --dataset-suffix mask --max-executors 10
 
-  $0 --render-ws-ip 10.150.0.2 --stack w61_s070_r00_gc_bc_par_cc_asoi_3d --downsample-only
+  $0 --stack w61_s070_r00_gc_bc_par_cc_asoi_3d --downsample-only
+
+  # build the pyramid for an older CLAHE export
+  $0 --stack w61_s070_r00_gc_par_align_ic2d --downsample-only \\
+     --project old/w61_serial_070_to_079 --dataset-suffix norm-layer-v2-mb_clahe
 
   $0 --render-ws-ip 10.150.0.2 --stack w61_s070_r00_gc_bc_par_cc_asoi_3d --tier standard
 "
@@ -98,6 +109,10 @@ while [[ $# -gt 0 ]]; do
       ARG_DISABLE_DYNAMIC="true"
       shift
       ;;
+    --translate)
+      ARG_TRANSLATE="${2:?'--translate requires a value'}"
+      shift 2
+      ;;
     --downsample-only)
       ARG_DOWNSAMPLE_ONLY="true"
       shift
@@ -112,16 +127,16 @@ done
 # ----------------------------------------------------------------------------
 # Validate parameters
 
-for NAME in --render-ws-ip --stack; do
-  case "${NAME}" in
-    --render-ws-ip) VALUE="${ARG_RENDER_WS_IP}" ;;
-    --stack)        VALUE="${ARG_STACK}" ;;
-  esac
-  if [ -z "${VALUE}" ]; then
-    echo "ERROR: ${NAME} is required"
-    usage
-  fi
-done
+if [ -z "${ARG_STACK}" ]; then
+  echo "ERROR: --stack is required"
+  usage
+fi
+
+# --downsample-only reads and writes the n5 in the bucket without contacting the render web service
+if [ "${ARG_DOWNSAMPLE_ONLY}" = "false" ] && [ -z "${ARG_RENDER_WS_IP}" ]; then
+  echo "ERROR: --render-ws-ip is required (unless --downsample-only is specified)"
+  usage
+fi
 
 # When --project is not given, derive it from the stack name the same way
 # 12_run_n5_export_batch.sh does, e.g. w61_s070_r00_gc_bc_par_cc_asoi_3d is in
@@ -169,12 +184,17 @@ esac
 # Pixel exports draw MFOVs in reverse order of their MFOV number (e.g. m0038 tiles before m0033 tiles)
 # instead of in tileId order, while tiles within an MFOV are still drawn in tileId order.
 # Mask exports do not need this because the draw order does not change a mask.
+# --downsample-only accepts any suffix so that the pyramid can be built for exports written by
+# other tools (e.g. CLAHE exports like ..._ic2d___norm-layer-v2-mb_clahe).
 case "${ARG_DATASET_SUFFIX}" in
   pixel) MASK_ARG="";             RENDER_ORDER_ARG="--reverseMfovRenderOrder" ;;
   mask)  MASK_ARG="--exportMask"; RENDER_ORDER_ARG="" ;;
   *)
-    echo "ERROR: --dataset-suffix must be 'pixel' or 'mask' (not '${ARG_DATASET_SUFFIX}')"
-    exit 1
+    if [ "${ARG_DOWNSAMPLE_ONLY}" = "false" ]; then
+      echo "ERROR: --dataset-suffix must be 'pixel' or 'mask' (not '${ARG_DATASET_SUFFIX}')," \
+           "other suffixes are only supported with --downsample-only"
+      exit 1
+    fi
     ;;
 esac
 
@@ -274,9 +294,14 @@ if [ "${ARG_DOWNSAMPLE_ONLY}" = "true" ]; then
   ARGS="--basePathOrStorageUrl ${N5_PATH}"
   ARGS="${ARGS} --fullResolutionDataset ${N5_DATASET}/s0"
   ARGS="${ARGS} --factors 2,2,1"
-  # --translate is not passed because DownsampleHelper derives it from the renderExport
-  # attribute that N5Client wrote when it created the s0 dataset
   ARGS="${ARGS} --stackResolution ${ARG_STACK_RESOLUTION}"
+  # Without --translate, DownsampleHelper derives the translation from the renderExport attribute
+  # that N5Client wrote when it created the s0 dataset.  Exports written by other tools lack that
+  # attribute, and the translation then defaults to 0,0,0, which overwrites any existing translate
+  # attribute when the neuroglancer attributes are written.
+  if [ -n "${ARG_TRANSLATE}" ]; then
+    ARGS="${ARGS} --translate ${ARG_TRANSLATE}"
+  fi
 
 else
 
