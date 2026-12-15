@@ -34,7 +34,7 @@
             "matchFilter": "SINGLE_SET", "matchFullScaleCoverageRadius": 150.0, "matchIterations": 1000, "matchMaxEpsilonFullScale": 5.0, "matchMaxTrust": 4.0,
             "matchMinCoveragePercentage": 50.0, "matchMinInlierRatio": 0.0, "matchMinNumInliers": 40, "matchModelType": "RIGID", "matchRod": 0.92
           },
-          "featureRender": { "renderScale": 0.14, "renderWithFilter": true, "renderWithoutMask": false },
+          "featureRender": { "renderScale": 0.14, "renderWithFilter": false, "renderWithoutMask": false },
           "geometricDescriptorAndMatch": { "gdEnabled": false },
           "maxNeighborDistance": 3
         },
@@ -45,7 +45,7 @@
             "matchFilter": "SINGLE_SET", "matchFullScaleCoverageRadius": 150.0, "matchIterations": 1000, "matchMaxEpsilonFullScale": 5.0, "matchMaxTrust": 4.0,
             "matchMinCoveragePercentage": 50.0, "matchMinInlierRatio": 0.0, "matchMinNumInliers": 20, "matchModelType": "RIGID", "matchRod": 0.92
           },
-          "featureRender": { "renderScale": 0.22, "renderWithFilter": true, "renderWithoutMask": false },
+          "featureRender": { "renderScale": 0.22, "renderWithFilter": false, "renderWithoutMask": false },
           "geometricDescriptorAndMatch": { "gdEnabled": false },
           "maxNeighborDistance": 3
         },
@@ -56,7 +56,7 @@
             "matchFilter": "AGGREGATED_CONSENSUS_SETS", "matchFullScaleCoverageRadius": 300.0, "matchIterations": 1000, "matchMaxEpsilonFullScale": 5.0, "matchMaxTrust": 4.0,
             "matchMinCoveragePercentage": 0.0, "matchMinInlierRatio": 0.0, "matchMinNumInliers": 10, "matchModelType": "RIGID", "matchRod": 0.92
           },
-          "featureRender": { "renderScale": 0.4, "renderWithFilter": true, "renderWithoutMask": false },
+          "featureRender": { "renderScale": 0.4, "renderWithFilter": false, "renderWithoutMask": false },
           "geometricDescriptorAndMatch": { "gdEnabled": false },
           "maxNeighborDistance": 1
         }
