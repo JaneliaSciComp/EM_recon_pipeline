@@ -51,7 +51,7 @@ export PYTHONPATH="${EMRP_ROOT}/src/python"
 
 ARGS="${EMRP_ROOT}/src/python/janelia_emrp/msem/wafer_60_gc_upload/gc_upload.py"
 
-ARGS="${ARGS} --host http://em-services-1.int.janelia.org:8080/render-ws/v1"
+ARGS="${ARGS} --host http://em-services-2.int.janelia.org:8080/render-ws/v1"
 ARGS="${ARGS} --owner ${RENDER_OWNER} --wafer ${WAFER} --slabs ${SERIAL_SLABS}"
 ARGS="${ARGS} --num-threads ${NUM_THREADS}"
 ARGS="${ARGS} --base-path ${BASE_PATH}"
