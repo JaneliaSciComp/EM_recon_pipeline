@@ -24,7 +24,7 @@ export LSF_PROJECT="${LAB_OR_PROJECT_GROUP}" # needed for spark-janelia flintsto
 # There is no need to modify these unless you want to specify non-standard values.
 
 # IP address and port for the render web services
-export RENDER_HOST="10.40.3.113" # e06u08
+export RENDER_HOST="10.40.3.110" # e06u12
 export RENDER_PORT="8080"
 export SERVICE_HOST="${RENDER_HOST}:${RENDER_PORT}"
 export BASE_DATA_URL="http://${SERVICE_HOST}/render-ws/v1"
