@@ -1,14 +1,41 @@
+import time
 from dataclasses import dataclass
-from typing import Optional, Union, Any
+from typing import Callable, Optional, Union, Any
 
 import requests
+
+MAX_ATTEMPTS = 3
+MAX_RETRY_WAIT_SECONDS = 30
+
+
+def request_with_retry(request_function: Callable[..., requests.Response],
+                       url: str,
+                       **kwargs) -> requests.Response:
+    """Submit a request, retrying if the connection is dropped.
+
+    The explicit loop is needed because urllib3 retries do not cover connections
+    that are lost while the response body is being read.
+    HTTP error responses (e.g. 404 or 500) are returned to the caller without being retried.
+    Only use this for requests that are safe to repeat.
+    """
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return request_function(url, **kwargs)
+        except (requests.exceptions.ConnectionError,
+                requests.exceptions.ChunkedEncodingError) as e:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            wait_seconds = min(2 ** attempt, MAX_RETRY_WAIT_SECONDS)
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} connection dropped on attempt {attempt} of {MAX_ATTEMPTS}, "
+                  f"retrying in {wait_seconds}s: {request_function.__name__.upper()} {url} ({e})", flush=True)
+            time.sleep(wait_seconds)
 
 
 def submit_get(url: str,
                context: Optional[str] = None) -> Union[dict[str, Any], list[dict[str, Any]], list[str], list[float]]:
     extra_context = "" if context is None else f" {context}"
     print(f"submitting GET {url}{extra_context}")
-    response = requests.get(url)
+    response = request_with_retry(requests.get, url)
     response.raise_for_status()
     return response.json()
 
@@ -24,10 +51,14 @@ def submit_post(url: str,
 
 def submit_put(url: str,
                json: Optional[Union[dict[str, Any], list[dict[str, Any]]]],
-               context: Optional[str] = None) -> None:
+               context: Optional[str] = None,
+               retry: bool = False) -> None:
     extra_context = "" if context is None else f" {context}"
     print(f"submitting PUT {url}{extra_context}")
-    response = requests.put(url, json=json)
+    if retry:
+        response = request_with_retry(requests.put, url, json=json)
+    else:
+        response = requests.put(url, json=json)
     response.raise_for_status()
 
 
@@ -124,7 +155,8 @@ class RenderRequest:
         url = f'{self.stack_url(stack)}/resolvedTiles{query_params}'
         submit_put(url=url,
                    json=resolved_tiles,
-                   context=f'for {len(resolved_tiles["tileIdToSpecMap"])} tile specs')
+                   context=f'for {len(resolved_tiles["tileIdToSpecMap"])} tile specs',
+                   retry=True)
 
     def create_stack(self,
                      stack: str,
