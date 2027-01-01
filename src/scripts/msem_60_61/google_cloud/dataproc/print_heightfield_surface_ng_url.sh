@@ -28,7 +28,7 @@
 # The url opens in the single XZ view (switch the layout to yz or 4panel in neuroglancer for the
 # other views).  It is also the cheapest view to load with --cost, whose blocks are large.
 #
-# Usage: print_heightfield_surface_ng_url.sh <raw stack> [--x <s0 x>] [--y <s0 y>] [--z <s0 z>] [--cost] [--select]
+# Usage: print_heightfield_surface_ng_url.sh <raw stack> [--x <s0 x>] [--y <s0 y>] [--z <s0 z>] [--cost] [--select] [--zarr]
 #
 # With --cost, the cost volume the heightfields were fit to (cost_v4 <stack> s1) is added as a
 # colormapped layer under the surface.  Its s1 dataset has its own downsamplingFactors (2, 2, 1),
@@ -36,6 +36,11 @@
 # shrink the layer 8 times.  The layer transform sets both the input and output dimensions to 8 nm
 # (and has no matrix, which would apply the factors a second time).  The cost blocks are large
 # (1024 x 1024 x 82, about 40 MB each), so the layer takes a while to load.
+#
+# With --zarr, the pixel layer is the newer aligned zarr volume (align_new/<raw stack>/<raw stack>_8nm_zstd.zarr)
+# instead of the render n5 export.  The two have different dimensions, so a warning is written to stderr if the
+# surface volume was not made for the zarr volume.  Neuroglancer puts the center (not the corner) of the first
+# OME-Zarr voxel at 0, so the layer transform moves it by half a voxel to line up with the n5 layers.
 #
 # The min heightfield (top surface) is not shown because it is always 0: SparkComputeCostMultiSem
 # gives the first z layer a fixed cost (--topLayerCost 105), so the top surface stays on that layer.
@@ -50,9 +55,12 @@ SURFACE_GROUP="heightfields_v4_surface"
 OLD_DIR="old"
 FIELD_NAME="max"
 COST_GROUP="cost_v4"
+# keep these in sync with hot-knife 51_gen_cost_and_heightfields_zarr.sh
+ZARR_GROUP="align_new"
+ZARR_SUFFIX="_8nm_zstd.zarr"
 
 usage() {
-  printf "\nUSAGE: %s <raw stack> [--x <s0 x>] [--y <s0 y>] [--z <s0 z>] [--cost] [--select]
+  printf "\nUSAGE: %s <raw stack> [--x <s0 x>] [--y <s0 y>] [--z <s0 z>] [--cost] [--select] [--zarr]
 
   raw stack  stack name, e.g. w61_s070_r00 or w61-s070-r00
   --x        s0 x to center on (default: center of the stack)
@@ -60,12 +68,14 @@ usage() {
   --z        s0 z to center on (default: center of the stack)
   --cost     also show the cost volume (low cost is where the surface fit wants to go)
   --select   list the stack's surface volumes (normal and moved to ${OLD_DIR}) and choose one to show
+  --zarr     show the ${ZARR_GROUP} zarr pixel volume instead of the render n5 pixel volume
 
 Example:
   %s w61_s070_r00 --x 60000 --y 20000 --cost
   %s w61_s070_r00 --select
+  %s w61_s070_r00 --zarr
 
-" "$(basename "$0")" "$(basename "$0")" "$(basename "$0")" >&2
+" "$(basename "$0")" "$(basename "$0")" "$(basename "$0")" "$(basename "$0")" >&2
   exit 1
 }
 
@@ -82,6 +92,7 @@ ARG_Y=""
 ARG_Z=""
 SHOW_COST="false"
 SELECT_SURFACE="false"
+USE_ZARR="false"
 
 while [[ $# -gt 0 ]]; do
   case "${1}" in
@@ -90,6 +101,7 @@ while [[ $# -gt 0 ]]; do
     --z) ARG_Z="${2:?'--z requires a value'}"; shift 2 ;;
     --cost) SHOW_COST="true"; shift ;;
     --select) SELECT_SURFACE="true"; shift ;;
+    --zarr) USE_ZARR="true"; shift ;;
     *)
       printf "\nERROR: unrecognized parameter '%s'\n" "${1}" >&2
       usage
@@ -118,6 +130,13 @@ PROJECT=$(printf '%s_serial_%03d_to_%03d' "${WAFER}" "${FIRST_PROJECT_SERIAL}" $
 IC3D_STACK="${RAW_STACK}${IC3D_SUFFIX}"
 
 PIXEL_DATASET="render/${PROJECT}/${IC3D_STACK}___pixel"
+PIXEL_S0_METADATA="${PIXEL_DATASET}/s0/attributes.json"
+PIXEL_LAYER_NAME="pixel"
+if [ "${USE_ZARR}" = "true" ]; then
+  PIXEL_DATASET="${ZARR_GROUP}/${RAW_STACK}/${RAW_STACK}${ZARR_SUFFIX}"
+  PIXEL_S0_METADATA="${PIXEL_DATASET}/s0/.zarray"
+  PIXEL_LAYER_NAME="pixel zarr"
+fi
 SURFACE_DATASET="${SURFACE_GROUP}/${PROJECT}/${IC3D_STACK}/${FIELD_NAME}"
 COST_DATASET="${COST_GROUP}/${PROJECT}/${IC3D_STACK}/s1"
 SURFACE_LAYER_NAME="hf ${FIELD_NAME}"
@@ -216,8 +235,8 @@ fi
 # ----------------------------------------------------------------------------
 # Check that both exist and find the position to center on
 
-if ! PIXEL_S0_ATTRIBUTES=$(gcloud storage cat "${N5_PATH}/${PIXEL_DATASET}/s0/attributes.json" 2>/dev/null); then
-  printf "\nExiting, could not read %s/%s/s0/attributes.json\n\n" "${N5_PATH}" "${PIXEL_DATASET}" >&2
+if ! PIXEL_S0_ATTRIBUTES=$(gcloud storage cat "${N5_PATH}/${PIXEL_S0_METADATA}" 2>/dev/null); then
+  printf "\nExiting, could not read %s/%s\n\n" "${N5_PATH}" "${PIXEL_S0_METADATA}" >&2
   exit 1
 fi
 
@@ -249,7 +268,19 @@ if [ "${SHOW_COST}" = "true" ]; then
   fi
 fi
 
-read -r S0_WIDTH S0_HEIGHT S0_DEPTH < <(printf '%s' "${PIXEL_S0_ATTRIBUTES}" | jq -r '.dimensions | map(tostring) | join(" ")')
+read -r S0_WIDTH S0_HEIGHT S0_DEPTH < <(printf '%s' "${PIXEL_S0_ATTRIBUTES}" | jq -r '.dimensions // (.shape | reverse) | map(tostring) | join(" ")')
+
+# the surface is s1 in x and y and s0 in z
+if [ "${USE_ZARR}" = "true" ]; then
+  EXPECTED_SURFACE_SIZE="$(( S0_WIDTH / 2 )) $(( S0_HEIGHT / 2 )) ${S0_DEPTH}"
+  SURFACE_SIZE=$(gcloud storage cat "${N5_PATH}/${SURFACE_DATASET}/s0/attributes.json" 2>/dev/null |
+                 jq -r '.dimensions | map(tostring) | join(" ")')
+  if [ "${SURFACE_SIZE}" != "${EXPECTED_SURFACE_SIZE}" ]; then
+    printf "\nWARNING: %s/%s/s0 dimensions are %s instead of %s,
+         so it was probably made with the render n5 pixel volume and may not line up with the zarr volume\n\n" \
+           "${N5_PATH}" "${SURFACE_DATASET}" "${SURFACE_SIZE:-unknown}" "${EXPECTED_SURFACE_SIZE}" >&2
+  fi
+fi
 
 S0_X=$(( 10#${ARG_X:-$(( S0_WIDTH / 2 ))} ))
 S0_Y=$(( 10#${ARG_Y:-$(( S0_HEIGHT / 2 ))} ))
@@ -287,6 +318,8 @@ void main() {
 NG_STATE=$(jq -c -n \
               --arg exp "${N5_PATH}" \
               --arg pixelDataset "${PIXEL_DATASET}" \
+              --arg pixelName "${PIXEL_LAYER_NAME}" \
+              --argjson useZarr "${USE_ZARR}" \
               --arg surfaceDataset "${SURFACE_DATASET}" \
               --arg surfaceShader "${SURFACE_SHADER}" \
               --arg surfaceName "${SURFACE_LAYER_NAME}" \
@@ -302,7 +335,13 @@ NG_STATE=$(jq -c -n \
     "crossSectionScale": 1,
     "projectionScale": 4096,
     "layers": [
-      { "type": "image", "source": "\($exp)/|n5:\($pixelDataset)/", "tab": "source", "name": "pixel" },
+      { "type": "image",
+        "source": (if $useZarr then
+                     { "url": "\($exp)/\($pixelDataset)/|zarr2:",
+                       "transform": { "matrix": [[1, 0, 0, 0.5], [0, 1, 0, 0.5], [0, 0, 1, 0.5]],
+                                      "outputDimensions": { "z": $dims.z, "y": $dims.y, "x": $dims.x } } }
+                   else "\($exp)/|n5:\($pixelDataset)/" end),
+        "tab": "source", "name": $pixelName },
       (if $showCost then
          { "type": "image",
            "source": { "url": "\($exp)/|n5:\($costDataset)/", "transform": { "inputDimensions": $dims, "outputDimensions": $dims } },
